@@ -1,12 +1,12 @@
-// Redline: mark up the site you're building, then send the notes to Claude Code.
-// Served by the Redline server: `npx github:akash-sg/redline 3000`. See README.
+// Markback: mark up the site you're building, then send the notes to Claude Code.
+// Served by the Markback server: `npx github:akash-sg/markback 3000`. See README.
 (() => {
-  if (window.__redline) return;
-  window.__redline = true;
+  if (window.__markback) return;
+  window.__markback = true;
 
-  const me = document.currentScript || [...document.scripts].find(s => /redline\.js/.test(s.src));
+  const me = document.currentScript || [...document.scripts].find(s => /markback\.js/.test(s.src));
   const SERVER = me ? new URL(me.src).origin : 'http://localhost:4747';
-  const KEY = 'redline';
+  const KEY = 'markback';
   const C = '#ff3b6b';
 
   let marks = [];
@@ -27,6 +27,9 @@
     #layer circle { pointer-events: auto; cursor: pointer; }
     #layer text { fill: #fff; font: 700 12px system-ui, sans-serif; pointer-events: none; }
     #cap { position: fixed; inset: 0; cursor: crosshair; touch-action: none; background: rgba(255, 59, 107, .05); }
+    #hl { position: fixed; pointer-events: none; border: 2px dashed ${C}; background: rgba(255, 59, 107, .08); border-radius: 3px; }
+    #hl span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 2px; background: ${C}; color: #fff; font-size: 11px;
+      padding: 1px 6px; border-radius: 4px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
     #bar, #panel { background: var(--bg); color: var(--fg); border: 1px solid var(--line); box-shadow: 0 8px 30px rgba(0,0,0,.18); }
     #bar { position: fixed; right: 16px; bottom: 16px; display: flex; gap: 2px; align-items: center; padding: 5px; border-radius: 12px; }
     button { all: unset; cursor: pointer; color: var(--fg); padding: 7px 10px; border-radius: 8px; font: 13px system-ui, sans-serif; white-space: nowrap; }
@@ -34,7 +37,7 @@
     button.on, .pri, .pri:hover { background: ${C}; color: #fff; font-weight: 600; }
     #count { color: var(--muted); padding: 0 6px; min-width: 14px; text-align: center; }
     #bar.min > :not(#min) { display: none; }
-    #panel { position: fixed; right: 16px; bottom: 72px; width: min(360px, calc(100vw - 32px)); border-radius: 12px; padding: 12px; }
+    #panel { position: fixed; right: 16px; bottom: 72px; width: min(420px, calc(100vw - 32px)); border-radius: 12px; padding: 12px; }
     #panel b { font-weight: 700; }
     #pmeta { color: var(--muted); font-size: 12px; display: block; margin: 2px 0 8px; word-break: break-all; }
     textarea { width: 100%; min-height: 96px; resize: vertical; border: 1px solid var(--line); border-radius: 8px; padding: 8px; color: var(--fg); background: var(--bg); }
@@ -44,7 +47,7 @@
     #thumbs img { height: 56px; border-radius: 6px; border: 1px solid var(--line); display: block; }
     #thumbs b { position: absolute; top: -6px; right: -6px; background: var(--fg); color: var(--bg); border-radius: 50%; width: 18px; height: 18px;
       text-align: center; line-height: 18px; cursor: pointer; font-size: 12px; }
-    .row { display: flex; gap: 6px; align-items: center; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .row .sp { flex: 1; }
     #panel button { background: var(--btn); padding: 6px 10px; }
     #panel button:hover { background: var(--hover); }
@@ -66,6 +69,7 @@
   const root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>${STYLE}</style>
     <svg id="layer"></svg>
+    <div id="hl" hidden><span></span></div>
     <div id="cap" hidden></div>
     <div id="panel" hidden>
       <b id="ptitle"></b><span id="pmeta"></span>
@@ -74,6 +78,7 @@
       <div class="row">
         <button id="attach" title="Attach image">📎 Image</button>
         <button id="snip" title="Screenshot a region">✂ Snip</button>
+        <button id="parent" title="Select the element around this one">⬆ Parent</button>
         <input type="file" id="file" accept="image/*" multiple hidden>
         <span class="sp"></span>
         <button id="del">Delete</button>
@@ -83,9 +88,11 @@
     <div id="crop" hidden></div>
     <div id="toast" hidden></div>
     <div id="bar">
+      <button data-t="select" title="Select an element"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" style="display:block"><path d="M4 3l7 17 2.5-7.5L21 10z"/></svg></button>
       <button data-t="pin" title="Pin">📍</button>
       <button data-t="box" title="Box">▭</button>
       <button data-t="arrow" title="Arrow">↗</button>
+      <button data-t="draw" title="Draw freehand">✎</button>
       <span id="count">0</span>
       <button id="send" class="pri">Send to Claude</button>
       <button id="clear" title="Clear all">🗑</button>
@@ -98,6 +105,7 @@
   const setTool = t => {
     tool = t;
     $('cap').hidden = !t;
+    $('hl').hidden = true;
     root.querySelectorAll('[data-t]').forEach(b => b.classList.toggle('on', b.dataset.t === t));
   };
   root.querySelectorAll('[data-t]').forEach(b => (b.onclick = () => setTool(tool === b.dataset.t ? null : b.dataset.t)));
@@ -105,15 +113,22 @@
 
   const pt = e => ({ x: Math.round(e.clientX + scrollX), y: Math.round(e.clientY + scrollY) });
   $('cap').onpointerdown = e => {
+    if (tool === 'select') return pick(e.clientX, e.clientY);
     $('cap').setPointerCapture(e.pointerId);
     const p = pt(e);
     draft = { kind: tool, x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+    if (tool === 'draw') draft.pts = [[p.x, p.y]];
     render();
   };
   $('cap').onpointermove = e => {
+    if (tool === 'select') return hover(e.clientX, e.clientY);
     if (!draft) return;
     const p = pt(e);
     draft.x2 = p.x; draft.y2 = p.y;
+    if (draft.pts) {
+      const [lx, ly] = draft.pts[draft.pts.length - 1];
+      if (Math.hypot(p.x - lx, p.y - ly) >= 3 && draft.pts.length < 1000) draft.pts.push([p.x, p.y]);
+    }
     render();
   };
   $('cap').onpointerup = () => draft && finish();
@@ -122,18 +137,57 @@
     const m = draft;
     draft = null;
     setTool(null);
-    if (m.kind !== 'pin' && Math.hypot(m.x2 - m.x1, m.y2 - m.y1) < 8) m.kind = 'pin';
-    // The element the mark is about: pin point, box centre, arrow tip.
-    const [ax, ay] = m.kind === 'box' ? [(m.x1 + m.x2) / 2, (m.y1 + m.y2) / 2] : m.kind === 'arrow' ? [m.x2, m.y2] : [m.x1, m.y1];
+    if (m.pts) { // a drawing is described by its bounding box
+      const xs = m.pts.map(p => p[0]), ys = m.pts.map(p => p[1]);
+      Object.assign(m, { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) });
+    }
+    if (m.kind !== 'pin' && Math.hypot(m.x2 - m.x1, m.y2 - m.y1) < 8) { m.kind = 'pin'; delete m.pts; }
+    // The element the mark is about: pin point, box or drawing centre, arrow tip.
+    const [ax, ay] = m.kind === 'box' || m.kind === 'draw' ? [(m.x1 + m.x2) / 2, (m.y1 + m.y2) / 2] : m.kind === 'arrow' ? [m.x2, m.y2] : [m.x1, m.y1];
+    addMark(m, elementAt(ax - scrollX, ay - scrollY));
+  }
+
+  function addMark(m, stack) {
     Object.assign(m, {
       id: Date.now().toString(36), page: page(), url: location.href, device: device(),
-      vw: innerWidth, vh: innerHeight, note: '', images: [], ...describe(elementAt(ax - scrollX, ay - scrollY)),
+      vw: innerWidth, vh: innerHeight, note: '', images: [], ...describe(stack),
     });
     marks.push(m);
     store();
     render();
     openPanel(m.id);
   }
+
+  // ---------- element select ----------
+  const rectOf = el => {
+    const r = el.getBoundingClientRect();
+    return { x1: Math.round(r.left + scrollX), y1: Math.round(r.top + scrollY), x2: Math.round(r.right + scrollX), y2: Math.round(r.bottom + scrollY) };
+  };
+  const short = el => el.localName + (el.id ? '#' + el.id : '') + [...el.classList].slice(0, 2).map(c => '.' + c).join('');
+  // Browsers already deliver pointermove at most once per frame, so no extra throttling.
+  function hover(x, y) {
+    const el = elementAt(x, y)[0], hl = $('hl');
+    if (!el) return (hl.hidden = true);
+    const r = el.getBoundingClientRect();
+    hl.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+    hl.querySelector('span').textContent = short(el);
+    hl.hidden = false;
+  }
+  function pick(x, y) {
+    const stack = elementAt(x, y);
+    if (!stack.length) return;
+    setTool(null);
+    addMark({ kind: 'element', ...rectOf(stack[0]) }, stack);
+  }
+  const lineage = el => [el, el.parentElement, el.parentElement?.parentElement, el.parentElement?.parentElement?.parentElement].filter(Boolean);
+  $('parent').onclick = () => {
+    const el = cur.selector && document.querySelector(cur.selector)?.parentElement;
+    if (!el || el === document.body || el === document.documentElement) return toast('That is already the outermost element.');
+    Object.assign(cur, rectOf(el), describe(lineage(el)));
+    store();
+    render();
+    openPanel(cur.id);
+  };
 
   // Every element under the point, smallest first. The topmost one is often a see-through overlay
   // (a full-screen video, glow or texture), so the smallest element is usually the thing you meant.
@@ -175,9 +229,12 @@
   function shape(m, n) {
     const { x1, y1, x2, y2 } = m;
     let s = '', lx = x1, ly = y1;
-    if (m.kind === 'box') {
+    if (m.kind === 'box' || m.kind === 'element') {
       lx = Math.min(x1, x2); ly = Math.min(y1, y2);
-      s = `<rect x="${lx}" y="${ly}" width="${Math.abs(x2 - x1)}" height="${Math.abs(y2 - y1)}" rx="4" fill="rgba(255,59,107,.12)" stroke="${C}" stroke-width="2"/>`;
+      s = `<rect x="${lx}" y="${ly}" width="${Math.abs(x2 - x1)}" height="${Math.abs(y2 - y1)}" rx="4" fill="rgba(255,59,107,.12)" stroke="${C}" stroke-width="2"${m.kind === 'element' ? ' stroke-dasharray="6 4"' : ''}/>`;
+    } else if (m.kind === 'draw' && m.pts) {
+      lx = Math.min(x1, x2); ly = Math.min(y1, y2);
+      s = `<polyline points="${m.pts.join(' ')}" fill="none" stroke="${C}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
     } else if (m.kind === 'arrow') {
       const a = Math.atan2(y2 - y1, x2 - x1), h = 16;
       const head = [[x2, y2], [x2 - h * Math.cos(a - 0.45), y2 - h * Math.sin(a - 0.45)], [x2 - h * Math.cos(a + 0.45), y2 - h * Math.sin(a + 0.45)]];
@@ -207,6 +264,7 @@
     if (!cur) return;
     $('ptitle').textContent = `#${marks.indexOf(cur) + 1} · ${cur.kind} · ${cur.device} ${cur.vw}px`;
     $('pmeta').textContent = cur.selector || '';
+    $('parent').hidden = cur.kind !== 'element';
     $('note').value = cur.note;
     thumbs();
     $('panel').hidden = false;
@@ -214,7 +272,7 @@
   }
   const closePanel = () => { $('panel').hidden = true; cur = null; };
   const thumbs = () => {
-    $('thumbs').innerHTML = cur.images.map((f, i) => `<span><img src="${esc(SERVER + '/__redline/' + f)}"><b data-i="${i}">×</b></span>`).join('');
+    $('thumbs').innerHTML = cur.images.map((f, i) => `<span><img src="${esc(SERVER + '/__markback/' + f)}"><b data-i="${i}">×</b></span>`).join('');
   };
   $('thumbs').onclick = e => {
     const i = e.target.dataset.i;
@@ -233,7 +291,7 @@
 
   const toData = blob => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
   async function upload(dataUrl) {
-    const r = await fetch(SERVER + '/__redline/image', { method: 'POST', body: dataUrl });
+    const r = await fetch(SERVER + '/__markback/image', { method: 'POST', body: dataUrl });
     if (!r.ok) throw new Error((await r.json()).error);
     return (await r.json()).file;
   }
@@ -314,7 +372,7 @@
   $('send').onclick = async () => {
     if (!marks.length) return toast('Nothing to send yet. Place a pin, box or arrow first.');
     try {
-      const r = await fetch(SERVER + '/__redline/feedback', { method: 'POST', body: JSON.stringify(marks) });
+      const r = await fetch(SERVER + '/__markback/feedback', { method: 'POST', body: JSON.stringify(marks) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error);
       marks = [];
@@ -323,7 +381,7 @@
       render();
       toast(j.delivered
         ? `Sent ${j.ids.length} note(s) to Claude. Check your chat.`
-        : `Saved ${j.ids.length} note(s), but no chat is listening. Type /redline in Claude Code to pick them up.`);
+        : `Saved ${j.ids.length} note(s), but no chat is listening. Type /markback in Claude Code to pick them up.`);
     } catch (e) {
       toast(`Send failed. Is the server running at ${SERVER}? ${e.message}`);
     }
@@ -333,7 +391,7 @@
   };
   $('min').onclick = () => {
     const min = $('bar').classList.toggle('min');
-    $('min').textContent = min ? '✎' : '–';
+    $('min').textContent = min ? '◉' : '–';
     $('layer').style.display = min ? 'none' : '';
     if (min) { setTool(null); closePanel(); }
   };

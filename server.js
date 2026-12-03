@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Redline: mark up the site you're building, then let Claude Code fix it.
+// Markback: mark up the site you're building, then let Claude Code fix it.
 //
-//   npx github:akash-sg/redline 3000      open your dev site (port or URL) with the Redline toolbar on it
-//   npx github:akash-sg/redline           just the server; add the script tag or bookmarklet yourself
-//   npx github:akash-sg/redline wait      wait for the next "Send to Claude", print those notes, exit
+//   npx github:akash-sg/markback 3000      open your dev site (port or URL) with the Markback toolbar on it
+//   npx github:akash-sg/markback           just the server; add the script tag or bookmarklet yourself
+//   npx github:akash-sg/markback wait      wait for the next "Send to Claude", print those notes, exit
 //
-// Run it from your project folder. Notes are saved to ./redline/feedback.md (+ images/).
-// In Claude Code, /redline runs the server and `wait` in the background, so sent notes come back to that chat.
+// Run it from your project folder. Notes are saved to ./markback/feedback.md (+ images/).
+// In Claude Code, /markback runs the server and `wait` in the background, so sent notes come back to that chat.
 const http = require('http');
 const https = require('https');
 const net = require('net');
@@ -18,38 +18,38 @@ const crypto = require('crypto');
 const PORT = +process.env.PORT || 4747;
 const HOST = process.env.HOST || '0.0.0.0'; // all interfaces so your phone can reach it; HOST=127.0.0.1 keeps it on this PC
 
-// `redline install`: add the /redline skill to Claude Code for every project (~/.claude/skills/redline).
+// `markback install`: add the /markback skill to Claude Code for every project (~/.claude/skills/markback).
 if (process.argv[2] === 'install') {
-  const dir = path.join(os.homedir(), '.claude', 'skills', 'redline');
+  const dir = path.join(os.homedir(), '.claude', 'skills', 'markback');
   fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(path.join(__dirname, 'skills', 'redline', 'SKILL.md'), path.join(dir, 'SKILL.md'));
-  console.log(`Installed the Redline skill: ${dir}
-In any Claude Code chat, type /redline (or say "open this in redline").`);
+  fs.copyFileSync(path.join(__dirname, 'skills', 'markback', 'SKILL.md'), path.join(dir, 'SKILL.md'));
+  console.log(`Installed the Markback skill: ${dir}
+In any Claude Code chat, type /markback (or say "open this in markback").`);
   return;
 }
 
-// `redline wait`: block until the browser sends notes, print them for Claude, exit.
+// `markback wait`: block until the browser sends notes, print them for Claude, exit.
 // http.get, not fetch: fetch gives up on a response after 5 minutes, and a review can take longer.
 if (process.argv[2] === 'wait') {
   const port = +process.argv[3] || PORT;
-  const ask = () => http.get({ host: '127.0.0.1', port, path: '/__redline/wait' }, res => {
+  const ask = () => http.get({ host: '127.0.0.1', port, path: '/__markback/wait' }, res => {
     let text = '';
     res.setEncoding('utf8');
     res.on('data', c => (text += c));
     res.on('end', () => (res.statusCode === 200 ? (console.log(text), process.exit(0)) : setTimeout(ask, 2000)));
   }).on('error', () => setTimeout(ask, 2000)); // server not up yet, or restarted: keep trying
-  console.log(`Waiting for notes from Redline (port ${port})...`);
+  console.log(`Waiting for notes from Markback (port ${port})...`);
   ask();
   return;
 }
 
 const arg = process.argv[2];
 const TARGET = !arg ? null : new URL(/^\d+$/.test(arg) ? `http://localhost:${arg}` : /^https?:\/\//.test(arg) ? arg : `http://${arg}`);
-const OUT = path.resolve('redline');
+const OUT = path.resolve('markback');
 const IMG = path.join(OUT, 'images');
 const MD = path.join(OUT, 'feedback.md');
-const SCRIPT = path.join(__dirname, 'redline.js');
-const TAG = '<script src="/__redline/redline.js"></script>';
+const SCRIPT = path.join(__dirname, 'markback.js');
+const TAG = '<script src="/__markback/markback.js"></script>';
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'content-type',
@@ -85,14 +85,17 @@ function saveImage(dataUrl) {
 
 function geometry(m) {
   const n = v => Math.round(+v || 0);
-  if (m.kind === 'box') return `box at (${n(Math.min(m.x1, m.x2))}, ${n(Math.min(m.y1, m.y2))}), ${n(Math.abs(m.x2 - m.x1))}×${n(Math.abs(m.y2 - m.y1))}px`;
+  const area = `(${n(Math.min(m.x1, m.x2))}, ${n(Math.min(m.y1, m.y2))}), ${n(Math.abs(m.x2 - m.x1))}×${n(Math.abs(m.y2 - m.y1))}px`;
+  if (m.kind === 'box') return `box at ${area}`;
+  if (m.kind === 'element') return `selected element (the note is about this exact element), at ${area}`;
+  if (m.kind === 'draw') return `freehand drawing (circled or scribbled on), covering ${area}`;
   if (m.kind === 'arrow') return `arrow from (${n(m.x1)}, ${n(m.y1)}) pointing to (${n(m.x2)}, ${n(m.y2)})`;
   return `pin at (${n(m.x1)}, ${n(m.y1)})`;
 }
 
-const HEADER = `# Redline feedback
+const HEADER = `# Markback feedback
 
-Notes left with Redline. Coordinates are page pixels from the top-left of the document at the given viewport width.
+Notes left with Markback. Coordinates are page pixels from the top-left of the document at the given viewport width.
 Claude: fix each item whose Status is \`open\`, then set it to \`done\` and add a one-line **Fix:**. Images are relative to this file.
 
 `;
@@ -123,15 +126,15 @@ function saveFeedback(marks) {
   return { ids, md };
 }
 
-// Chats waiting for notes (`redline wait`). Each send goes to all of them.
+// Chats waiting for notes (`markback wait`). Each send goes to all of them.
 const waiters = new Set();
 function deliver({ ids, md }) {
   if (!waiters.size) return false;
-  const abs = md.replace(/^# Redline feedback[\s\S]*?\n\n(?=## )/, '').replace(/\]\(images\//g, '](' + IMG.replace(/\\/g, '/') + '/');
-  const text = `Redline: ${ids.length} new note(s) from the browser. Fix them now.
+  const abs = md.replace(/^# Markback feedback[\s\S]*?\n\n(?=## )/, '').replace(/\]\(images\//g, '](' + IMG.replace(/\\/g, '/') + '/');
+  const text = `Markback: ${ids.length} new note(s) from the browser. Fix them now.
 Notes file: ${MD}
-Look at each linked image (Read the file). Then follow the /redline command: fix each note, set its Status to done with a **Fix:** line,
-and run \`npx -y github:akash-sg/redline wait\` in the background again to get the next round.
+Look at each linked image (Read the file). Then follow the /markback command: fix each note, set its Status to done with a **Fix:** line,
+and run \`npx -y github:akash-sg/markback wait\` in the background again to get the next round.
 
 ${abs}`;
   for (const res of waiters) {
@@ -166,7 +169,7 @@ function proxy(req, res) {
   });
   upstream.on('error', e => {
     res.writeHead(502, { 'content-type': 'text/plain' });
-    res.end(`Redline can't reach your site at ${TARGET.origin} (${e.message}). Is your dev server running?`);
+    res.end(`Markback can't reach your site at ${TARGET.origin} (${e.message}). Is your dev server running?`);
   });
   req.pipe(upstream);
 }
@@ -187,16 +190,16 @@ function proxySocket(req, socket, head) {
 }
 
 function helpPage(host) {
-  const src = `http://${host}/__redline/redline.js`;
+  const src = `http://${host}/__markback/markback.js`;
   const bookmarklet = `javascript:(()=>{const s=document.createElement('script');s.src='${src}';document.body.appendChild(s)})()`;
-  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Redline</title>
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Markback</title>
 <body style="font:15px/1.6 system-ui;max-width:640px;margin:40px auto;padding:0 16px">
-<h1>Redline is running</h1>
-<p>Easiest: stop this and run <code>npx github:akash-sg/redline 3000</code> with your dev server's port. Your site opens with the toolbar on it.</p>
+<h1>Markback is running</h1>
+<p>Easiest: stop this and run <code>npx github:akash-sg/markback 3000</code> with your dev server's port. Your site opens with the toolbar on it.</p>
 <p>Or add the toolbar yourself:</p>
 <pre style="background:#8882;padding:12px;overflow:auto">${html(`<script src="${src}"></script>`)}</pre>
-<p>Or drag this to your bookmarks bar and click it on any page: <a href="${html(bookmarklet)}" style="background:#ff3b6b;color:#fff;padding:6px 12px;border-radius:8px;text-decoration:none">Redline</a></p>
-<p>Notes are saved to <code>${html(MD)}</code>. Run <code>/redline</code> in Claude Code to fix them.</p>`;
+<p>Or drag this to your bookmarks bar and click it on any page: <a href="${html(bookmarklet)}" style="background:#ff3b6b;color:#fff;padding:6px 12px;border-radius:8px;text-decoration:none">Markback</a></p>
+<p>Notes are saved to <code>${html(MD)}</code>. Run <code>/markback</code> in Claude Code to fix them.</p>`;
 }
 
 // ---------- server ----------
@@ -207,14 +210,14 @@ const server = http.createServer(async (req, res) => {
   };
   try {
     const url = new URL(req.url, 'http://x');
-    if (!url.pathname.startsWith('/__redline/')) {
+    if (!url.pathname.startsWith('/__markback/')) {
       if (TARGET) return proxy(req, res);
       return url.pathname === '/' ? send(200, helpPage(req.headers.host || `localhost:${PORT}`), 'text/html; charset=utf-8') : send(404, { error: 'not found' });
     }
-    const route = url.pathname.slice('/__redline'.length);
+    const route = url.pathname.slice('/__markback'.length);
     const img = /^\/images\/([\w-]+\.(png|jpg|webp|gif))$/.exec(route);
     if (req.method === 'OPTIONS') return send(204, '');
-    if (req.method === 'GET' && route === '/redline.js') return send(200, fs.readFileSync(SCRIPT), 'text/javascript; charset=utf-8');
+    if (req.method === 'GET' && route === '/markback.js') return send(200, fs.readFileSync(SCRIPT), 'text/javascript; charset=utf-8');
     if (req.method === 'GET' && img) {
       const file = path.join(IMG, img[1]);
       return fs.existsSync(file) ? send(200, fs.readFileSync(file), TYPES[img[2]]) : send(404, { error: 'no such image' });
@@ -238,19 +241,19 @@ if (TARGET) server.on('upgrade', proxySocket);
 
 server.on('error', e => {
   if (e.code !== 'EADDRINUSE') throw e;
-  console.log(`Port ${PORT} is busy. Redline may already be running: open http://localhost:${PORT}, or use PORT=<other> to start another.`);
+  console.log(`Port ${PORT} is busy. Markback may already be running: open http://localhost:${PORT}, or use PORT=<other> to start another.`);
   process.exit(1);
 });
 
 server.listen(PORT, HOST, () => {
   const lan = Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
-  const what = TARGET ? `your site (${TARGET.origin}) with Redline` : 'Redline';
+  const what = TARGET ? `your site (${TARGET.origin}) with Markback` : 'Markback';
   console.log(`
-  Redline is running. Open ${what}:
+  Markback is running. Open ${what}:
     This PC:  http://localhost:${PORT}
 ${lan.map(ip => `    Phone:    http://${ip}:${PORT}   (same Wi-Fi)`).join('\n')}
 
-  Mark things up and press "Send to Claude". Easiest from a chat: type /redline in Claude Code.
+  Mark things up and press "Send to Claude". Easiest from a chat: type /markback in Claude Code.
   Notes are saved to ${MD}
 `);
 });
