@@ -4,27 +4,35 @@
 
 <p align="center">Mark up the website you're building, then let Claude Code fix it.</p>
 
-Open your dev site, drop pins, boxes and arrows on what's wrong, write a note (with images or a screen snip if you like), and press **Send to Claude**. Then type `/redline` in Claude Code and it works through your notes. It works for desktop and mobile layouts, including on a real phone.
+Type `/redline` in a Claude Code chat and your site opens with a markup toolbar. Drop pins, boxes and arrows on what's wrong, write a note (with images or a screen snip if you like), and press **Send to Claude**. The notes land back in **that same chat**, Claude fixes them, and it keeps listening for your next round. It works for desktop and mobile layouts, including on a real phone.
 
 No dependencies, no account, nothing to add to your code.
 
 ## Quick start
 
-In your project folder, with your dev server running (say on port 3000):
+**Once:** install the skill (needs Node 18+):
 
 ```bash
-npx github:akash-sg/redline 3000
+npx github:akash-sg/redline install
 ```
 
-1. Open **http://localhost:4747**. That's your site with the Redline toolbar on it.
-2. Pick 📍 pin, ▭ box or ↗ arrow, mark the page, and type what should change.
-3. Press **Send to Claude**, then type **`/redline`** in Claude Code.
+**Then, in any project:** open Claude Code and type
 
-That's it. The first run adds the `/redline` command to your project (`.claude/commands/redline.md`).
+```
+/redline
+```
+
+or just say "open this site in redline". Claude starts your dev server if needed, opens the site with the toolbar on it, and waits.
+
+1. Pick 📍 pin, ▭ box or ↗ arrow, mark the page, and type what should change.
+2. Press **Send to Claude**. The toast says "Check your chat".
+3. Claude fixes each note in that chat, then listens for the next round. Reload the page to see the fixes.
+
+Say "stop redline" (or `/redline stop`) when you're done.
 
 ## On your phone
 
-The terminal prints a **Phone** address such as `http://192.168.1.8:4747`. Open it on a phone on the same Wi-Fi and mark up the real mobile layout. Notes from your phone land in the same file.
+Claude also gives you a **Phone** address such as `http://192.168.1.8:4747`. Open it on a phone on the same Wi-Fi and mark up the real mobile layout. Notes from your phone land in the same file.
 
 Marks remember the device (mobile < 768px, tablet < 1024px, desktop) and only show at that size, so desktop and mobile notes don't overlap.
 
@@ -53,9 +61,15 @@ Everything is saved to `redline/feedback.md` in your project, plus `redline/imag
 ![](images/mx79a1c2d3.png)
 ```
 
-The selector, HTML and text let Claude find the right code quickly. `/redline` fixes each open item, marks it `done` with a note on what changed, and asks if something is unclear.
+The selector, HTML and text let Claude find the right code quickly. Redline looks through see-through overlays (background videos, glows, `pointer-events: none` decorations) to the thing you actually marked, and lists the elements around it too. Claude marks each item `done` with a note on what changed, and asks if something is unclear.
 
-## Other ways to load the toolbar
+## Without the skill
+
+You can run the pieces yourself from your project folder:
+
+- `npx github:akash-sg/redline 3000` opens your dev site (port or URL) at http://localhost:4747 with the toolbar on it.
+- `npx github:akash-sg/redline wait` waits for the next **Send to Claude**, prints those notes and exits. Run it in the background from any agent and the notes come back to it.
+- Notes are always saved to `redline/feedback.md` too, so nothing is lost if no chat is listening.
 
 Run `npx github:akash-sg/redline` without a port and open http://localhost:4747 for:
 

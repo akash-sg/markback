@@ -135,15 +135,24 @@
     openPanel(m.id);
   }
 
+  // Every element under the point, smallest first. The topmost one is often a see-through overlay
+  // (a full-screen video, glow or texture), so the smallest element is usually the thing you meant.
+  // ponytail: area heuristic; if it picks a tiny decoration, the "Also under it" list still names the bigger ones.
   function elementAt(x, y) {
-    host.style.display = 'none'; // synchronous, never painted
-    const el = document.elementFromPoint(x, y);
+    // Decorations often have pointer-events: none, which hides them from hit testing. Lift that for one
+    // synchronous lookup (never painted), and hide our own UI.
+    const lift = document.createElement('style');
+    lift.textContent = '* { pointer-events: auto !important; }';
+    document.head.appendChild(lift);
+    host.style.display = 'none';
+    const all = document.elementsFromPoint(x, y);
     host.style.display = '';
-    return el;
+    lift.remove();
+    const area = el => { const r = el.getBoundingClientRect(); return r.width * r.height; };
+    return all.filter(el => el !== document.documentElement && el !== document.body && area(el) >= 64).sort((a, b) => area(a) - area(b));
   }
 
-  function describe(el) {
-    if (!el) return {};
+  function selectorOf(el) {
     const parts = [];
     for (let n = el; n && n.nodeType === 1 && n !== document.documentElement && parts.length < 5; n = n.parentElement) {
       if (n.id) { parts.unshift('#' + CSS.escape(n.id)); break; }
@@ -154,8 +163,13 @@
       if (same.length > 1) s += `:nth-of-type(${same.indexOf(n) + 1})`;
       parts.unshift(s);
     }
+    return parts.join(' > ');
+  }
+
+  function describe([el, ...rest]) {
+    if (!el) return {};
     const text = (el.innerText || el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 100);
-    return { selector: parts.join(' > '), tag: el.outerHTML.split('>')[0].slice(0, 200) + '>', text };
+    return { selector: selectorOf(el), tag: el.outerHTML.split('>')[0].slice(0, 200) + '>', text, also: rest.slice(0, 3).map(selectorOf) };
   }
 
   function shape(m, n) {
@@ -307,7 +321,9 @@
       store();
       closePanel();
       render();
-      toast(`Sent ${j.ids.length} note(s) to redline/feedback.md. Now tell Claude: /redline`);
+      toast(j.delivered
+        ? `Sent ${j.ids.length} note(s) to Claude. Check your chat.`
+        : `Saved ${j.ids.length} note(s), but no chat is listening. Type /redline in Claude Code to pick them up.`);
     } catch (e) {
       toast(`Send failed. Is the server running at ${SERVER}? ${e.message}`);
     }

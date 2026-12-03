@@ -3,8 +3,10 @@
 //
 //   npx github:akash-sg/redline 3000      open your dev site (port or URL) with the Redline toolbar on it
 //   npx github:akash-sg/redline           just the server; add the script tag or bookmarklet yourself
+//   npx github:akash-sg/redline wait      wait for the next "Send to Claude", print those notes, exit
 //
 // Run it from your project folder. Notes are saved to ./redline/feedback.md (+ images/).
+// In Claude Code, /redline runs the server and `wait` in the background, so sent notes come back to that chat.
 const http = require('http');
 const https = require('https');
 const net = require('net');
@@ -15,6 +17,32 @@ const crypto = require('crypto');
 
 const PORT = +process.env.PORT || 4747;
 const HOST = process.env.HOST || '0.0.0.0'; // all interfaces so your phone can reach it; HOST=127.0.0.1 keeps it on this PC
+
+// `redline install`: add the /redline skill to Claude Code for every project (~/.claude/skills/redline).
+if (process.argv[2] === 'install') {
+  const dir = path.join(os.homedir(), '.claude', 'skills', 'redline');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'skills', 'redline', 'SKILL.md'), path.join(dir, 'SKILL.md'));
+  console.log(`Installed the Redline skill: ${dir}
+In any Claude Code chat, type /redline (or say "open this in redline").`);
+  return;
+}
+
+// `redline wait`: block until the browser sends notes, print them for Claude, exit.
+// http.get, not fetch: fetch gives up on a response after 5 minutes, and a review can take longer.
+if (process.argv[2] === 'wait') {
+  const port = +process.argv[3] || PORT;
+  const ask = () => http.get({ host: '127.0.0.1', port, path: '/__redline/wait' }, res => {
+    let text = '';
+    res.setEncoding('utf8');
+    res.on('data', c => (text += c));
+    res.on('end', () => (res.statusCode === 200 ? (console.log(text), process.exit(0)) : setTimeout(ask, 2000)));
+  }).on('error', () => setTimeout(ask, 2000)); // server not up yet, or restarted: keep trying
+  console.log(`Waiting for notes from Redline (port ${port})...`);
+  ask();
+  return;
+}
+
 const arg = process.argv[2];
 const TARGET = !arg ? null : new URL(/^\d+$/.test(arg) ? `http://localhost:${arg}` : /^https?:\/\//.test(arg) ? arg : `http://${arg}`);
 const OUT = path.resolve('redline');
@@ -87,11 +115,31 @@ function saveFeedback(marks) {
       `- **Element:** ${code(m.selector)}\n` +
       `- **HTML:** ${code(m.tag)}\n` +
       (m.text ? `- **Text:** ${code(m.text)}\n` : '') +
+      (Array.isArray(m.also) && m.also.length ? `- **Also under it:** ${m.also.slice(0, 3).map(code).join(', ')}\n` : '') +
       '\n' + (note ? note.split('\n').map(l => '> ' + l).join('\n') : '> (no note, see the mark)') + '\n\n' +
       images.map(f => `![](${f})\n`).join('') + '\n';
   }
   fs.appendFileSync(MD, md);
-  return ids;
+  return { ids, md };
+}
+
+// Chats waiting for notes (`redline wait`). Each send goes to all of them.
+const waiters = new Set();
+function deliver({ ids, md }) {
+  if (!waiters.size) return false;
+  const abs = md.replace(/^# Redline feedback[\s\S]*?\n\n(?=## )/, '').replace(/\]\(images\//g, '](' + IMG.replace(/\\/g, '/') + '/');
+  const text = `Redline: ${ids.length} new note(s) from the browser. Fix them now.
+Notes file: ${MD}
+Look at each linked image (Read the file). Then follow the /redline command: fix each note, set its Status to done with a **Fix:** line,
+and run \`npx -y github:akash-sg/redline wait\` in the background again to get the next round.
+
+${abs}`;
+  for (const res of waiters) {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end(text);
+  }
+  waiters.clear();
+  return true;
 }
 
 // ---------- proxy mode: your dev site with the toolbar injected ----------
@@ -172,7 +220,15 @@ const server = http.createServer(async (req, res) => {
       return fs.existsSync(file) ? send(200, fs.readFileSync(file), TYPES[img[2]]) : send(404, { error: 'no such image' });
     }
     if (req.method === 'POST' && route === '/image') return send(200, { file: saveImage(await body(req, 25e6)) });
-    if (req.method === 'POST' && route === '/feedback') return send(200, { ids: saveFeedback(JSON.parse(await body(req, 2e6))) });
+    if (req.method === 'POST' && route === '/feedback') {
+      const saved = saveFeedback(JSON.parse(await body(req, 2e6)));
+      return send(200, { ids: saved.ids, delivered: deliver(saved) });
+    }
+    if (req.method === 'GET' && route === '/wait') {
+      waiters.add(res);
+      res.on('close', () => waiters.delete(res));
+      return;
+    }
     send(404, { error: 'not found' });
   } catch (e) {
     send(400, { error: e.message });
@@ -180,13 +236,11 @@ const server = http.createServer(async (req, res) => {
 });
 if (TARGET) server.on('upgrade', proxySocket);
 
-// Give Claude Code the /redline command in this project, once.
-const cmd = path.resolve('.claude', 'commands', 'redline.md');
-if (!fs.existsSync(cmd)) {
-  fs.mkdirSync(path.dirname(cmd), { recursive: true });
-  fs.copyFileSync(path.join(__dirname, 'redline-command.md'), cmd);
-  console.log(`Added the /redline command for Claude Code: ${cmd}`);
-}
+server.on('error', e => {
+  if (e.code !== 'EADDRINUSE') throw e;
+  console.log(`Port ${PORT} is busy. Redline may already be running: open http://localhost:${PORT}, or use PORT=<other> to start another.`);
+  process.exit(1);
+});
 
 server.listen(PORT, HOST, () => {
   const lan = Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
@@ -196,7 +250,7 @@ server.listen(PORT, HOST, () => {
     This PC:  http://localhost:${PORT}
 ${lan.map(ip => `    Phone:    http://${ip}:${PORT}   (same Wi-Fi)`).join('\n')}
 
-  Mark things up, press "Send to Claude", then type /redline in Claude Code.
+  Mark things up and press "Send to Claude". Easiest from a chat: type /redline in Claude Code.
   Notes are saved to ${MD}
 `);
 });
