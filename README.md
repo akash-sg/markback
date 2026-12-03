@@ -10,11 +10,13 @@ No dependencies, no account, nothing to add to your code.
 
 ## Quick start
 
-**Once:** install the skill (needs Node 18+):
+**Once:** install the skill and the browser extension (needs Node 18+):
 
 ```bash
 npx github:akash-sg/markback install
 ```
+
+It prints where it put the extension. To add it to Chrome (or Edge, Brave): open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose that folder. Pin Markback from the puzzle-piece menu. The extension is optional for your own site, and needed for copying references from other websites.
 
 **Then, in any project:** open Claude Code and type
 
@@ -24,11 +26,21 @@ npx github:akash-sg/markback install
 
 or just say "open this site in markback". Claude starts your dev server if needed, opens the site with the toolbar on it, and waits.
 
-1. Pick a tool and mark the page: the arrow-cursor button to select an element (hover to highlight, click to pick, **⬆ Parent** to widen), 📍 pin, ▭ box, ↗ arrow or ✎ draw freehand. Then type what should change.
+1. Pick a tool and mark the page: the arrow-cursor button to select an element (hover to highlight, click to pick, **⬆ Parent** to widen), 📍 pin, ▭ box, ↗ arrow or ✎ draw freehand. Then type what should change. (The two-squares button copies a reference, see below.)
 2. Press **Send to Claude**. The toast says "Check your chat".
 3. Claude fixes each note in that chat, then listens for the next round. Reload the page to see the fixes.
 
 Say "stop markback" (or `/markback stop`) when you're done.
+
+## Copy a reference from another website
+
+Seen a card, button or section you like on another site? With `/markback` running:
+
+1. Open that site and click the **Markback** extension icon. The toolbar appears there too.
+2. Pick the **copy reference** tool (two squares), hover, and click the thing you like. **⬆ Parent** widens it, for example from a heading to the whole card.
+3. Markback grabs a screenshot of it, its HTML, and its styles (fonts, colors, sizes, spacing, radius, shadows). Say what to use it for, like "make our pricing cards look like this", and press **Send to Claude**.
+
+Claude recreates that look in your own code. It never edits the other site. You can send a reference with fix notes from your own site in the same round, such as "#4 should look like #5".
 
 ## On your phone
 

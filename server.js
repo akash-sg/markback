@@ -18,13 +18,24 @@ const crypto = require('crypto');
 const PORT = +process.env.PORT || 4747;
 const HOST = process.env.HOST || '0.0.0.0'; // all interfaces so your phone can reach it; HOST=127.0.0.1 keeps it on this PC
 
-// `markback install`: add the /markback skill to Claude Code for every project (~/.claude/skills/markback).
+// `markback install`: add the /markback skill to Claude Code for every project (~/.claude/skills/markback),
+// and put the browser extension in ~/.markback/extension for Chrome's "Load unpacked".
 if (process.argv[2] === 'install') {
   const dir = path.join(os.homedir(), '.claude', 'skills', 'markback');
   fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(path.join(__dirname, 'skills', 'markback', 'SKILL.md'), path.join(dir, 'SKILL.md'));
+  const ext = path.join(os.homedir(), '.markback', 'extension');
+  fs.mkdirSync(ext, { recursive: true });
+  for (const f of fs.readdirSync(path.join(__dirname, 'extension'))) fs.copyFileSync(path.join(__dirname, 'extension', f), path.join(ext, f));
+  fs.copyFileSync(path.join(__dirname, 'markback.js'), path.join(ext, 'markback.js')); // one toolbar script for the server and the extension
   console.log(`Installed the Markback skill: ${dir}
-In any Claude Code chat, type /markback (or say "open this in markback").`);
+In any Claude Code chat, type /markback (or say "open this in markback").
+
+Browser extension (to mark up or copy references from any website), one time:
+  1. Open chrome://extensions and turn on "Developer mode" (top right)
+  2. Click "Load unpacked" and choose: ${ext}
+  3. Pin Markback from the puzzle-piece menu, then click it on any page
+Running install again updates it; press the reload icon on the extension card afterwards.`);
   return;
 }
 
@@ -89,8 +100,17 @@ function geometry(m) {
   if (m.kind === 'box') return `box at ${area}`;
   if (m.kind === 'element') return `selected element (the note is about this exact element), at ${area}`;
   if (m.kind === 'draw') return `freehand drawing (circled or scribbled on), covering ${area}`;
+  if (m.kind === 'reference') return `reference copied from another page (use it as the model for a change on the user's site; never edit the page it came from), element at ${area}`;
   if (m.kind === 'arrow') return `arrow from (${n(m.x1)}, ${n(m.y1)}) pointing to (${n(m.x2)}, ${n(m.y2)})`;
   return `pin at (${n(m.x1)}, ${n(m.y1)})`;
+}
+
+// The look of a copied reference: computed styles of the element and its parts, then its HTML.
+const fence = (lang, s) => '```' + lang + '\n' + String(s).replace(/```/g, "'''") + '\n```\n';
+function reference(m) {
+  const styles = (Array.isArray(m.styles) ? m.styles : []).slice(0, 12).map(String).join('\n');
+  return (styles ? '**Styles** (computed in the browser):\n\n' + fence('css', styles) + '\n' : '') +
+    (m.html ? '<details><summary>HTML</summary>\n\n' + fence('html', String(m.html).slice(0, 5000)) + '\n</details>\n\n' : '');
 }
 
 const HEADER = `# Markback feedback
@@ -111,7 +131,8 @@ function saveFeedback(marks) {
     const images = (m.images || []).filter(f => /^images\/[\w.-]+$/.test(f));
     const note = String(m.note || '').trim();
     ids.push(id);
-    md += `## #${id++} · ${m.device} ${+m.vw || 0}×${+m.vh || 0} · ${code(m.page)}\n\n` +
+    const where = m.kind === 'reference' ? `reference from ${code(m.url)}` : `${m.device} ${+m.vw || 0}×${+m.vh || 0} · ${code(m.page)}`;
+    md += `## #${id++} · ${where}\n\n` +
       `- **Status:** open\n` +
       `- **URL:** ${code(m.url)}\n` +
       `- **Mark:** ${geometry(m)}\n` +
@@ -120,7 +141,8 @@ function saveFeedback(marks) {
       (m.text ? `- **Text:** ${code(m.text)}\n` : '') +
       (Array.isArray(m.also) && m.also.length ? `- **Also under it:** ${m.also.slice(0, 3).map(code).join(', ')}\n` : '') +
       '\n' + (note ? note.split('\n').map(l => '> ' + l).join('\n') : '> (no note, see the mark)') + '\n\n' +
-      images.map(f => `![](${f})\n`).join('') + '\n';
+      images.map(f => `![](${f})\n`).join('') + '\n' +
+      (m.kind === 'reference' ? reference(m) : '');
   }
   fs.appendFileSync(MD, md);
   return { ids, md };

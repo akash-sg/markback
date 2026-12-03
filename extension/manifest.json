@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Markback",
+  "version": "2.1.0",
+  "description": "Mark up any page or copy a reference from it, and send it to your Claude Code chat. Needs Markback running (/markback).",
+  "action": {
+    "default_title": "Markback: mark up this page or copy a reference",
+    "default_icon": { "16": "icon16.png", "48": "icon48.png", "128": "icon128.png" }
+  },
+  "icons": { "16": "icon16.png", "48": "icon48.png", "128": "icon128.png" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["http://localhost:4747/*"]
+}

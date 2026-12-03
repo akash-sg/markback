@@ -1,9 +1,9 @@
 {
   "name": "markback",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Mark up the site you're building by selecting elements, pins, boxes, arrows, freehand drawing, notes and screenshots, then let Claude Code fix it.",
   "bin": { "markback": "server.js" },
-  "files": ["server.js", "markback.js", "skills", "logo.svg"],
+  "files": ["server.js", "markback.js", "skills", "extension", "logo.svg"],
   "engines": { "node": ">=18" },
   "keywords": ["claude", "claude-code", "feedback", "annotation", "markup", "website", "review"],
   "license": "MIT"

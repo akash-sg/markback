@@ -1,11 +1,26 @@
 // Markback: mark up the site you're building, then send the notes to Claude Code.
-// Served by the Markback server: `npx github:akash-sg/markback 3000`. See README.
+// Loaded by the Markback server (`npx github:akash-sg/markback 3000`) or the Markback browser extension. See README.
 (() => {
-  if (window.__markback) return;
-  window.__markback = true;
+  // Already on this page (from the server, the extension, or a second click): show/hide it instead.
+  const existing = document.querySelector('[data-markback]');
+  if (existing) return existing.shadowRoot.getElementById('min').click();
 
+  const EXT = !!globalThis.chrome?.runtime?.id; // running inside the Markback extension
   const me = document.currentScript || [...document.scripts].find(s => /markback\.js/.test(s.src));
-  const SERVER = me ? new URL(me.src).origin : 'http://localhost:4747';
+  const SERVER = me && !EXT ? new URL(me.src).origin : 'http://localhost:4747';
+
+  // Talk to the Markback server. The extension relays it, so site security policies can't block it.
+  async function api(path, body) {
+    if (EXT) {
+      const r = await chrome.runtime.sendMessage({ type: 'api', path, body });
+      if (!r || !r.ok) throw new Error(r?.data?.error || 'Markback is not running. Type /markback in Claude Code first.');
+      return r.data;
+    }
+    const r = await fetch(SERVER + path, body == null ? {} : { method: 'POST', body });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    return j;
+  }
   const KEY = 'markback';
   const C = '#ff3b6b';
 
@@ -65,6 +80,7 @@
 
   const host = document.createElement('div');
   host.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;z-index:2147483647';
+  host.dataset.markback = '';
   document.documentElement.appendChild(host);
   const root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>${STYLE}</style>
@@ -93,6 +109,7 @@
       <button data-t="box" title="Box">▭</button>
       <button data-t="arrow" title="Arrow">↗</button>
       <button data-t="draw" title="Draw freehand">✎</button>
+      <button data-t="ref" title="Copy reference: grab an element's look (screenshot, HTML, styles) to use on your site"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" style="display:block"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg></button>
       <span id="count">0</span>
       <button id="send" class="pri">Send to Claude</button>
       <button id="clear" title="Clear all">🗑</button>
@@ -113,7 +130,7 @@
 
   const pt = e => ({ x: Math.round(e.clientX + scrollX), y: Math.round(e.clientY + scrollY) });
   $('cap').onpointerdown = e => {
-    if (tool === 'select') return pick(e.clientX, e.clientY);
+    if (tool === 'select' || tool === 'ref') return pick(e.clientX, e.clientY);
     $('cap').setPointerCapture(e.pointerId);
     const p = pt(e);
     draft = { kind: tool, x1: p.x, y1: p.y, x2: p.x, y2: p.y };
@@ -121,7 +138,7 @@
     render();
   };
   $('cap').onpointermove = e => {
-    if (tool === 'select') return hover(e.clientX, e.clientY);
+    if (tool === 'select' || tool === 'ref') return hover(e.clientX, e.clientY);
     if (!draft) return;
     const p = pt(e);
     draft.x2 = p.x; draft.y2 = p.y;
@@ -176,18 +193,67 @@
   function pick(x, y) {
     const stack = elementAt(x, y);
     if (!stack.length) return;
+    const ref = tool === 'ref';
     setTool(null);
-    addMark({ kind: 'element', ...rectOf(stack[0]) }, stack);
+    addMark({ kind: ref ? 'reference' : 'element', ...rectOf(stack[0]), ...(ref ? refData(stack[0]) : {}) }, stack);
+    if (ref) shoot(cur, stack[0]);
   }
   const lineage = el => [el, el.parentElement, el.parentElement?.parentElement, el.parentElement?.parentElement?.parentElement].filter(Boolean);
   $('parent').onclick = () => {
     const el = cur.selector && document.querySelector(cur.selector)?.parentElement;
     if (!el || el === document.body || el === document.documentElement) return toast('That is already the outermost element.');
     Object.assign(cur, rectOf(el), describe(lineage(el)));
+    if (cur.kind === 'reference') { Object.assign(cur, refData(el)); shoot(cur, el); }
     store();
     render();
     openPanel(cur.id);
   };
+
+  // ---------- copy reference ----------
+  // What Claude needs to recreate an element's look: its HTML and the computed styles of it and its text/image parts.
+  const KEYS = ['font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing', 'text-transform', 'text-align', 'color',
+    'background-color', 'background-image', 'border', 'border-radius', 'box-shadow', 'padding', 'gap', 'display', 'flex-direction',
+    'justify-content', 'align-items', 'grid-template-columns', 'width', 'height', 'opacity', 'filter'];
+  const DULL = /^(none|normal|auto|0px|0s|rgba\(0, 0, 0, 0\)|0px none rgb.*|start|visible|static|1)$/;
+  const LAYOUT = /^(gap|flex-direction|justify-content|align-items|grid-template-columns)$/; // only mean something on flex/grid boxes
+  function stylesOf(el) {
+    const cs = getComputedStyle(el), boxy = /flex|grid/.test(cs.display);
+    return KEYS.map(k => [k, cs.getPropertyValue(k)]).filter(([k, v]) => v && !DULL.test(v) && (boxy || !LAYOUT.test(k)))
+      .map(([k, v]) => `${k}: ${v.length > 200 ? v.slice(0, 200) + '…' : v}`).join('; ');
+  }
+  function refData(el) {
+    const parts = [...el.querySelectorAll('*')]
+      .filter(d => (d.children.length === 0 && d.textContent.trim()) || /^(img|svg|button|input|picture|video)$/.test(d.localName))
+      .slice(0, 10);
+    return {
+      html: el.outerHTML.replace(/\s+/g, ' ').slice(0, 5000),
+      styles: [el, ...parts].map(p => `${p === el ? short(el) + ' (picked)' : short(p)} { ${stylesOf(p)} }`),
+    };
+  }
+  // Screenshot of the picked element, automatic in the extension. Replaces the previous automatic shot.
+  async function shoot(m, el) {
+    if (!EXT) return;
+    try {
+      el.scrollIntoView({ block: 'nearest' });
+      const frame = await grabTab();
+      const r = el.getBoundingClientRect(), k = frame.width / innerWidth;
+      const x = Math.max(0, r.left * k), y = Math.max(0, r.top * k);
+      const w = Math.min(frame.width - x, r.width * k), h = Math.min(frame.height - y, r.height * k);
+      if (w < 2 || h < 2) return;
+      const out = document.createElement('canvas');
+      out.width = w;
+      out.height = h;
+      out.getContext('2d').drawImage(frame, x, y, w, h, 0, 0, w, h);
+      const file = await upload(out.toDataURL('image/png'));
+      m.images = m.images.filter(f => f !== m.shot);
+      m.images.unshift(file);
+      m.shot = file;
+      store();
+      if (cur === m) thumbs();
+    } catch (e) {
+      toast(`Couldn't take the screenshot: ${e.message}`);
+    }
+  }
 
   // Every element under the point, smallest first. The topmost one is often a see-through overlay
   // (a full-screen video, glow or texture), so the smallest element is usually the thing you meant.
@@ -223,15 +289,15 @@
   function describe([el, ...rest]) {
     if (!el) return {};
     const text = (el.innerText || el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 100);
-    return { selector: selectorOf(el), tag: el.outerHTML.split('>')[0].slice(0, 200) + '>', text, also: rest.slice(0, 3).map(selectorOf) };
+    return { selector: selectorOf(el), tag: el.outerHTML.split('>')[0].slice(0, 200) + '>', text, also: rest.map(selectorOf).filter(Boolean).slice(0, 3) };
   }
 
   function shape(m, n) {
     const { x1, y1, x2, y2 } = m;
     let s = '', lx = x1, ly = y1;
-    if (m.kind === 'box' || m.kind === 'element') {
+    if (m.kind === 'box' || m.kind === 'element' || m.kind === 'reference') {
       lx = Math.min(x1, x2); ly = Math.min(y1, y2);
-      s = `<rect x="${lx}" y="${ly}" width="${Math.abs(x2 - x1)}" height="${Math.abs(y2 - y1)}" rx="4" fill="rgba(255,59,107,.12)" stroke="${C}" stroke-width="2"${m.kind === 'element' ? ' stroke-dasharray="6 4"' : ''}/>`;
+      s = `<rect x="${lx}" y="${ly}" width="${Math.abs(x2 - x1)}" height="${Math.abs(y2 - y1)}" rx="4" fill="rgba(255,59,107,.12)" stroke="${C}" stroke-width="2"${m.kind === 'box' ? '' : ' stroke-dasharray="6 4"'}/>`;
     } else if (m.kind === 'draw' && m.pts) {
       lx = Math.min(x1, x2); ly = Math.min(y1, y2);
       s = `<polyline points="${m.pts.join(' ')}" fill="none" stroke="${C}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
@@ -264,15 +330,16 @@
     if (!cur) return;
     $('ptitle').textContent = `#${marks.indexOf(cur) + 1} · ${cur.kind} · ${cur.device} ${cur.vw}px`;
     $('pmeta').textContent = cur.selector || '';
-    $('parent').hidden = cur.kind !== 'element';
+    $('parent').hidden = cur.kind !== 'element' && cur.kind !== 'reference';
     $('note').value = cur.note;
+    $('note').placeholder = cur.kind === 'reference' ? 'What should Claude use this for? e.g. "Make our name cards look like this"' : 'What should change? Paste images here too.';
     thumbs();
     $('panel').hidden = false;
     $('note').focus();
   }
   const closePanel = () => { $('panel').hidden = true; cur = null; };
   const thumbs = () => {
-    $('thumbs').innerHTML = cur.images.map((f, i) => `<span><img src="${esc(SERVER + '/__markback/' + f)}"><b data-i="${i}">×</b></span>`).join('');
+    $('thumbs').innerHTML = cur.images.map((f, i) => `<span><img src="${esc(previews[f] || SERVER + '/__markback/' + f)}"><b data-i="${i}">×</b></span>`).join('');
   };
   $('thumbs').onclick = e => {
     const i = e.target.dataset.i;
@@ -287,13 +354,14 @@
   $('file').onchange = e => { addImages([...e.target.files]); e.target.value = ''; };
   $('ok').onclick = closePanel;
   $('del').onclick = () => { marks = marks.filter(m => m !== cur); store(); closePanel(); render(); };
-  $('snip').hidden = !navigator.mediaDevices?.getDisplayMedia; // phones and plain-http LAN pages can't capture
+  $('snip').hidden = !EXT && !navigator.mediaDevices?.getDisplayMedia; // phones and plain-http LAN pages can't capture
 
   const toData = blob => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+  const previews = {}; // file -> data URL, so thumbnails never depend on the page being allowed to load from localhost
   async function upload(dataUrl) {
-    const r = await fetch(SERVER + '/__markback/image', { method: 'POST', body: dataUrl });
-    if (!r.ok) throw new Error((await r.json()).error);
-    return (await r.json()).file;
+    const { file } = await api('/__markback/image', dataUrl);
+    previews[file] = dataUrl;
+    return file;
   }
   async function addImages(sources) {
     const m = cur; // the panel may close while uploading
@@ -305,31 +373,54 @@
         if (cur === m) thumbs();
       }
     } catch (e) {
-      toast(`Couldn't save the image. Is the server running at ${SERVER}?`);
+      toast(`Couldn't save the image. ${e.message}`);
     }
   }
 
   // ---------- screen snip ----------
-  $('snip').onclick = async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const toCanvas = src => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      resolve(c);
+    };
+    img.onerror = reject;
+    img.src = src;
+  });
+  // The visible tab as a canvas, without our own UI in it. The extension can capture without asking.
+  async function grabTab() {
     host.style.display = 'none';
-    let frame;
     try {
+      if (EXT) {
+        await sleep(120); // let the page repaint without the toolbar
+        const r = await chrome.runtime.sendMessage({ type: 'capture' });
+        if (!r?.url) throw new Error(r?.error || 'capture failed');
+        return await toCanvas(r.url);
+      }
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, preferCurrentTab: true });
       const v = document.createElement('video');
       v.srcObject = stream;
       v.muted = true;
       await v.play();
-      await new Promise(r => setTimeout(r, 300)); // let the first real frame arrive
-      frame = document.createElement('canvas');
-      frame.width = v.videoWidth;
-      frame.height = v.videoHeight;
-      frame.getContext('2d').drawImage(v, 0, 0);
+      await sleep(300); // let the first real frame arrive
+      const c = document.createElement('canvas');
+      c.width = v.videoWidth;
+      c.height = v.videoHeight;
+      c.getContext('2d').drawImage(v, 0, 0);
       stream.getTracks().forEach(t => t.stop());
-    } catch {
-      // user cancelled the share prompt
+      return c;
+    } finally {
+      host.style.display = '';
     }
-    host.style.display = '';
-    if (!frame) return;
+  }
+
+  $('snip').onclick = async () => {
+    let frame;
+    try { frame = await grabTab(); } catch { return; } // the user cancelled the share prompt
     const r = await cropUI(frame.toDataURL('image/png'));
     if (!r) return;
     const out = document.createElement('canvas');
@@ -370,11 +461,9 @@
 
   // ---------- toolbar ----------
   $('send').onclick = async () => {
-    if (!marks.length) return toast('Nothing to send yet. Place a pin, box or arrow first.');
+    if (!marks.length) return toast('Nothing to send yet. Mark something on the page first.');
     try {
-      const r = await fetch(SERVER + '/__markback/feedback', { method: 'POST', body: JSON.stringify(marks) });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error);
+      const j = await api('/__markback/feedback', JSON.stringify(marks));
       marks = [];
       store();
       closePanel();
@@ -383,7 +472,7 @@
         ? `Sent ${j.ids.length} note(s) to Claude. Check your chat.`
         : `Saved ${j.ids.length} note(s), but no chat is listening. Type /markback in Claude Code to pick them up.`);
     } catch (e) {
-      toast(`Send failed. Is the server running at ${SERVER}? ${e.message}`);
+      toast(`Send failed. ${e.message}`);
     }
   };
   $('clear').onclick = () => {
