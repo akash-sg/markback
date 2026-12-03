@@ -1,0 +1,10 @@
+{
+  "name": "redline",
+  "version": "1.0.0",
+  "description": "Mark up the site you're building with pins, boxes, arrows, notes and screenshots, then let Claude Code fix it.",
+  "bin": { "redline": "server.js" },
+  "files": ["server.js", "redline.js", "redline-command.md", "logo.svg"],
+  "engines": { "node": ">=18" },
+  "keywords": ["claude", "claude-code", "feedback", "annotation", "markup", "website", "review"],
+  "license": "MIT"
+}
